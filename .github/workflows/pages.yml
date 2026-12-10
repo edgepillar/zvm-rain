@@ -2,30 +2,33 @@ name: Deploy to GitHub Pages
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'ci/pages-*']
   workflow_dispatch:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
-# One deploy at a time. In-progress runs finish rather than being cancelled, so
-# a half-published site is never left live.
+# Keep preview builds separate from the main-branch publication queue.
 concurrency:
-  group: pages
+  group: ${{ github.ref == 'refs/heads/main' && 'pages' || format('pages-preview-{0}', github.ref) }}
   cancel-in-progress: false
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      artifact_name: ${{ steps.package.outputs.name }}
+      artifact_id: ${{ steps.upload.outputs.artifact_id }}
     defaults:
       run:
         working-directory: web
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm
@@ -38,6 +41,7 @@ jobs:
       - run: cp ../.env.example ../.env
 
       - name: Deployment record
+        if: github.ref == 'refs/heads/main'
         # deployments/ is kept out of git, as every devnet deploys its own, so
         # this site's record comes from the organisation's Actions variables.
         # Without one the page builds and says it is not deployed.
@@ -54,20 +58,43 @@ jobs:
         # organisation's Actions variables, so every site is repointed in one
         # place and none is written into the source.
         env:
-          VITE_ZVM_NODE: ${{ vars.ZVM_NODE }}
-          VITE_GATEWAY: ${{ vars.ZVM_GATEWAY }}
-        run: BASE_PATH="/${GITHUB_REPOSITORY#*/}/" npm run build
+          VITE_ZVM_NODE: ${{ github.ref == 'refs/heads/main' && vars.ZVM_NODE || '' }}
+          VITE_GATEWAY: ${{ github.ref == 'refs/heads/main' && vars.ZVM_GATEWAY || '' }}
+        run: |
+          if [ "$GITHUB_REF" != refs/heads/main ]; then
+            unset VITE_ZVM_NODE VITE_GATEWAY
+          fi
+          base_path="/${GITHUB_REPOSITORY#*/}/"
+          BASE_PATH="$base_path" npm run build
+          grep -Fq "\"${base_path}assets/" dist/index.html
 
-      - uses: actions/upload-pages-artifact@v3
+      - name: Check and name the Pages artifact
+        id: package
+        run: |
+          test -s dist/index.html
+          printf 'name=github-pages-%s-%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3.0.1
+        id: upload
         with:
+          name: ${{ steps.package.outputs.name }}
           path: web/dist
+          retention-days: 1
 
   deploy:
     needs: build
+    if: github.ref == 'refs/heads/main' && needs.build.outputs.artifact_id != '' && needs.build.outputs.artifact_name != ''
     runs-on: ubuntu-latest
+    timeout-minutes: 12
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}
     steps:
       - id: deploy
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4.0.5
+        with:
+          artifact_name: ${{ needs.build.outputs.artifact_name }}
