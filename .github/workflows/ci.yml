@@ -45,6 +45,7 @@ jobs:
 
   web:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     defaults:
       run:
         working-directory: web
@@ -63,3 +64,16 @@ jobs:
       # The build refuses to run without its endpoints; the example has them.
       - run: cp ../.env.example ../.env
       - run: npm run build
+      - name: Build a separate site with the approval fixture deployment
+        env:
+          BASE_PATH: /
+          VITE_DEPLOYMENT: approval-browser-fixture
+          VITE_ZVM_NODE: http://127.0.0.1:47692
+          VITE_GATEWAY: http://127.0.0.1:47692
+        run: |
+          mkdir -p ../deployments
+          set -o noclobber
+          cat test/approval-browser-deployment.json > ../deployments/approval-browser-fixture.json
+          npm exec -- vite build --outDir "$RUNNER_TEMP/rain-approval-browser"
+      - name: Check approvals in Chrome against a simulated wallet and node
+        run: npm run test:approval-browser -- "$RUNNER_TEMP/rain-approval-browser"
