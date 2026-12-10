@@ -16,16 +16,14 @@ import {
   custom,
   defineChain,
   encodeFunctionData,
-  formatUnits,
   getAddress,
   http,
   isAddress,
-  maxUint256,
   parseAbi,
-  parseUnits,
   type Address,
   type Hex,
 } from 'viem'
+import {checkAllowance, describeAllowance, formatApprovalAmount, parseApprovalAmount} from './approval'
 import {record as deployed} from './deployment'
 import {startRain} from './rain'
 
@@ -105,10 +103,8 @@ async function tokenFor(key: string): Promise<Token> {
 }
 
 function fmt(v: bigint, decimals: number): string {
-  const [whole, frac = ''] = formatUnits(v, decimals).split('.')
-  const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ',')
-  const f = frac.replace(/0+$/, '').slice(0, 6)
-  return f ? `${grouped}.${f}` : grouped
+  const [whole, fraction] = formatApprovalAmount(v, decimals).split('.')
+  return fraction ? `${whole}.${fraction.slice(0, 6)}` : whole
 }
 
 // --- the wallet --------------------------------------------------------------
@@ -165,23 +161,30 @@ const chosenOff = () => {
 }
 
 const listening = new WeakSet<object>()
+let connection = 0
 
 async function connect(): Promise<Address> {
   if (me && provider) return me
-  provider = pickProvider()
-  if (!provider) {
+  const request = ++connection
+  const selected = pickProvider()
+  if (!selected) {
     // No wallet in this browser: on a phone that is usually Telegram's own.
     const here = location.href.replace(/^https?:\/\//, '')
     throw new Error(`No wallet in this browser. Open this page in MetaMask's app: https://metamask.app.link/dapp/${here}`)
   }
-  const accounts: string[] = await provider.request({method: 'eth_requestAccounts'})
+  const accounts: string[] = await selected.request({method: 'eth_requestAccounts'})
   if (!accounts?.length) throw new Error('The wallet shared no account.')
-  me = getAddress(accounts[0])
+  const address = getAddress(accounts[0])
+  if (request !== connection) throw new Error('The wallet connection changed.')
+  await onChain(selected)
+  if (request !== connection) throw new Error('The wallet connection changed.')
+  provider = selected
+  me = address
   remember(false)
-  await onChain(provider)
-  if (!listening.has(provider)) {
-    listening.add(provider)
-    provider.on?.('accountsChanged', (a: string[]) => {
+  if (!listening.has(selected)) {
+    listening.add(selected)
+    selected.on?.('accountsChanged', (a: string[]) => {
+      if (provider !== selected) return
       // An empty list is the wallet disconnecting from its own side.
       me = a?.length ? getAddress(a[0]) : null
       if (!me) provider = null
@@ -189,7 +192,8 @@ async function connect(): Promise<Address> {
     })
   }
   await refreshAll()
-  return me
+  if (provider !== selected || me !== address) throw new Error('The connected account changed.')
+  return address
 }
 
 // disconnect asks the wallet to forget this page too, where it can
@@ -197,13 +201,14 @@ async function connect(): Promise<Address> {
 // is still disconnected here, and stays so until Connect is pressed again.
 async function disconnect() {
   const p = provider ?? pickProvider()
+  connection++
   me = null
   provider = null
   remember(true)
+  await refreshAll()
   try {
     await p?.request({method: 'wallet_revokePermissions', params: [{eth_accounts: {}}]})
   } catch {}
-  await refreshAll()
 }
 
 // --- sending -----------------------------------------------------------------
@@ -213,6 +218,7 @@ interface Call {
   to: Address
   data: Hex
   value?: bigint
+  expectedAllowance?: bigint
 }
 
 const stepsCard = document.getElementById('steps-card')!
@@ -241,29 +247,52 @@ function stepRow(label: string) {
 
 // run sends calls one after another, each after the last has landed, since the
 // wallet estimates each against the chain as it then is.
-async function run(calls: Call[]): Promise<boolean> {
+async function run(calls: Call[], expectedAccount?: Address): Promise<boolean> {
+  if (expectedAccount && expectedAccount !== me) throw new Error('The connected account changed. Review the amount again.')
   const from = await connect()
-  await onChain(provider)
-  const signer = createWalletClient({account: from, chain: zvm, transport: custom(provider)})
-  for (const c of calls) {
-    const set = stepRow(c.label)
-    try {
-      set('waiting for your wallet', 'busy')
-      const gas = ((await reader.estimateGas({account: from, to: c.to, data: c.data, value: c.value ?? 0n})) * 13n) / 10n
-      const block = await reader.getBlock()
-      const maxFeePerGas = (block.baseFeePerGas ?? 0n) * 2n + TIP
-      const hash = await signer.sendTransaction({to: c.to, data: c.data, value: c.value ?? 0n, gas, maxFeePerGas, maxPriorityFeePerGas: TIP})
-      set('landing', 'busy', hash)
-      const r = await reader.waitForTransactionReceipt({hash, pollingInterval: 2_000, timeout: 600_000})
-      if (r.status !== 'success') throw new Error('reverted')
-      set('done', 'done', hash)
-    } catch (err: any) {
-      set(err?.shortMessage ?? err?.details ?? err?.message ?? String(err), 'failed')
-      return false
-    }
+  if (expectedAccount && expectedAccount !== from) throw new Error('The connected account changed. Review the amount again.')
+  const selected = provider
+  await onChain(selected)
+  const signer = createWalletClient({account: from, chain: zvm, transport: custom(selected)})
+  const requireCurrentAccount = () => {
+    if (provider !== selected || me !== from) throw new Error('The connected account changed. Review the request again.')
   }
-  await refreshAll()
-  return true
+  try {
+    for (const c of calls) {
+      const set = stepRow(c.label)
+      let hash: Hex | undefined
+      try {
+        requireCurrentAccount()
+        set('waiting for your wallet', 'busy')
+        const gas = ((await reader.estimateGas({account: from, to: c.to, data: c.data, value: c.value ?? 0n})) * 13n) / 10n
+        const block = await reader.getBlock()
+        const maxFeePerGas = (block.baseFeePerGas ?? 0n) * 2n + TIP
+        requireCurrentAccount()
+        hash = await signer.sendTransaction({to: c.to, data: c.data, value: c.value ?? 0n, gas, maxFeePerGas, maxPriorityFeePerGas: TIP})
+        set('landing', 'busy', hash)
+        const r = await reader.waitForTransactionReceipt({hash, pollingInterval: 2_000, timeout: 600_000})
+        if (r.status !== 'success') throw new Error('reverted')
+        if (c.expectedAllowance !== undefined) {
+          const check = await checkAllowance(c.expectedAllowance, r.blockNumber, (blockNumber) => reader.readContract({
+            address: c.to, abi: erc20, functionName: 'allowance', args: [from, RAIN], blockNumber,
+          }))
+          if (check !== 'verified') {
+            set(check === 'different' ? 'confirmed with a different allowance' : 'confirmed, allowance unavailable', 'failed', hash)
+            return false
+          }
+          set('allowance verified', 'done', hash)
+        } else {
+          set('done', 'done', hash)
+        }
+      } catch (err: any) {
+        set(err?.shortMessage ?? err?.details ?? err?.message ?? String(err), 'failed', hash)
+        return false
+      }
+    }
+    return true
+  } finally {
+    await refreshAll()
+  }
 }
 
 // --- the page ----------------------------------------------------------------
@@ -300,16 +329,13 @@ for (const [value, label] of [['znn', 'ZNN'], ...named.map((n) => [n.name.toLowe
 const custom_ = $<HTMLInputElement>('custom')
 const amount = $<HTMLInputElement>('amount')
 const tokenKey = () => (select.value === 'custom' ? custom_.value.trim() : select.value)
-
-async function current(): Promise<Token | null> {
-  try {
-    return await tokenFor(tokenKey())
-  } catch {
-    return null
-  }
-}
+let walletRead = 0
+let tokenRead = 0
+let approvalsRead = 0
 
 async function refreshWallet() {
+  const read = ++walletRead
+  const account = me
   const pill = $('chain-state')
   const connected = me !== null
   $('disconnect').hidden = !connected
@@ -326,10 +352,19 @@ async function refreshWallet() {
     return
   }
   $('me').innerHTML = `<a class="mono" href="${EXPLORER}/address/${me}">${me.slice(0, 8)}…${me.slice(-6)}</a>`
-  pill.textContent = 'chain 69'
+  pill.textContent = `target chain ${CHAIN_ID}`
   pill.className = 'pill ok'
   $('connect').textContent = `${me.slice(0, 6)}…${me.slice(-4)}`
-  const linked = await reader.readContract({address: RAIN, abi: rainAbi, functionName: 'linked', args: [me]})
+  $('linked').textContent = 'Reading…'
+  $('linked').style.color = ''
+  $('link-box').hidden = true
+  $('unlink-box').hidden = true
+  const linked = await reader.readContract({address: RAIN, abi: rainAbi, functionName: 'linked', args: [me]}).catch(() => null)
+  if (read !== walletRead || me !== account) return
+  if (linked === null) {
+    $('linked').textContent = 'Unavailable'
+    return
+  }
   $('linked').textContent = linked ? 'yes' : 'not yet'
   $('linked').style.color = linked ? 'var(--znn-ink)' : 'var(--dim)'
   showLinked(linked)
@@ -345,56 +380,84 @@ function showLinked(linked: boolean) {
 }
 
 async function refreshToken() {
-  const t = await current()
+  const read = ++tokenRead
+  const account = me
+  const key = tokenKey()
+  const amt = amount.value.trim()
+  const isCurrent = () => read === tokenRead && account === me && key === tokenKey() && amt === amount.value.trim()
   const rows = $('token-rows')
   const go = $<HTMLButtonElement>('fund-go')
   const note = $('fund-note')
+  rows.hidden = true
+  const t = await tokenFor(key).catch(() => null)
+  if (!isCurrent()) return
   if (!t) {
-    rows.hidden = true
     go.textContent = 'Approve'
+    say(note, 'Token details are unavailable.', true)
     return
   }
-  const amt = amount.value.trim()
-  const revoking = amt === '0'
-  go.textContent = revoking ? `Revoke ${t.name}` : `Approve${amt ? ` ${amt}` : ''} ${t.name}`
-  if (!me) {
-    rows.hidden = true
+  let want: bigint | null = null
+  let amountError = ''
+  if (amt) {
+    try {
+      want = parseApprovalAmount(amt, t.decimals)
+    } catch (err) {
+      amountError = (err as Error).message
+    }
+  }
+  go.textContent = want === 0n ? `Revoke ${t.name}` : `Approve${want === null ? '' : ` ${formatApprovalAmount(want, t.decimals)}`} ${t.name}`
+  if (!account) {
     say(note, 'Connect a wallet to see what you hold and what Rain may spend.')
     return
   }
   // For ZNN, held is WZNN (what the approval covers) and coin is the plain
   // ZNN in the wallet, which is what the person thinks of as their balance.
-  const [held, approved, coin] = await Promise.all([
-    reader.readContract({address: t.address, abi: erc20, functionName: 'balanceOf', args: [me]}),
-    reader.readContract({address: t.address, abi: erc20, functionName: 'allowance', args: [me, RAIN]}),
-    t.native ? reader.getBalance({address: me}) : Promise.resolve(0n),
-  ])
+  const values = await Promise.all([
+    reader.readContract({address: t.address, abi: erc20, functionName: 'balanceOf', args: [account]}),
+    reader.readContract({address: t.address, abi: erc20, functionName: 'allowance', args: [account, RAIN]}),
+    t.native ? reader.getBalance({address: account}) : Promise.resolve(0n),
+  ]).catch(() => null)
+  if (!isCurrent()) return
+  if (!values) {
+    say(note, 'Balance and allowance could not be read.', true)
+    return
+  }
+  const [held, approved, coin] = values
   rows.hidden = false
   $('held').textContent = !t.native
     ? `${fmt(held, t.decimals)} ${t.name}`
     : held > 0n
       ? `${fmt(coin, 18)} ZNN, and ${fmt(held, 18)} already wrapped`
       : `${fmt(coin, 18)} ZNN`
-  $('approved').textContent = approved >= maxUint256 / 2n ? `unlimited ${t.name}` : `${fmt(approved, t.decimals)} ${t.name}`
-  let want = 0n
-  try {
-    want = amt ? parseUnits(amt.replace(/,/g, ''), t.decimals) : 0n
-  } catch {}
-  if (t.native && want > held + coin) {
-    say(note, `You have ${fmt(held + coin, 18)} ZNN in all, less than ${fmt(want, 18)}.`, true)
-  } else if (t.native && want > held) {
-    say(note, `${fmt(want - held, 18)} of your ZNN is wrapped first, so this is two signatures: wrap, then approve.`)
+  $('approved').textContent = `${describeAllowance(approved, t.decimals)} ${t.name}`
+  if (amountError) {
+    say(note, amountError, true)
+  } else if (t.native && want !== null && want > held + coin) {
+    say(note, `You have ${formatApprovalAmount(held + coin, 18)} ZNN in all, less than ${formatApprovalAmount(want, 18)}.`, true)
+  } else if (t.native && want !== null && want > held) {
+    say(note, `The wallet will ask you to wrap ${formatApprovalAmount(want - held, 18)} ZNN, then approve the allowance.`)
   } else say(note, '')
 }
 
 async function refreshApprovals() {
+  const read = ++approvalsRead
+  const account = me
   const list = $('approvals')
-  if (!me) {
+  if (!account) {
     list.innerHTML = '<div><dt class="note">Connect a wallet to see what Rain may spend.</dt></div>'
     return
   }
-  const tokens = [await tokenFor('znn'), ...(await Promise.all(named.filter((n) => n.address !== WZNN).map((n) => tokenFor(n.name))))]
-  const rows = await Promise.all(tokens.map(async (t) => [t, await reader.readContract({address: t.address, abi: erc20, functionName: 'allowance', args: [me!, RAIN]})] as const))
+  list.innerHTML = '<div><dt class="note">Reading approvals…</dt></div>'
+  const rows = await Promise.all(['znn', ...named.filter((n) => n.address !== WZNN).map((n) => n.name)].map(async (key) => {
+    const t = await tokenFor(key)
+    const allowance = await reader.readContract({address: t.address, abi: erc20, functionName: 'allowance', args: [account, RAIN]})
+    return [t, allowance] as const
+  })).catch(() => null)
+  if (read !== approvalsRead || account !== me) return
+  if (!rows) {
+    list.innerHTML = '<div><dt class="note">Approvals are unavailable. Refresh to try again.</dt></div>'
+    return
+  }
   list.replaceChildren()
   for (const [t, v] of rows) {
     const row = document.createElement('div')
@@ -403,14 +466,17 @@ async function refreshApprovals() {
     dt.textContent = t.name
     const dd = document.createElement('dd')
     const val = document.createElement('span')
-    val.textContent = v === 0n ? 'none' : v >= maxUint256 / 2n ? 'unlimited' : fmt(v, t.decimals)
+    val.textContent = v === 0n ? 'none' : describeAllowance(v, t.decimals)
     dd.append(val)
     if (v > 0n) {
       const b = document.createElement('button')
       b.className = 'btn btn-small'
       b.type = 'button'
       b.textContent = 'Revoke'
-      b.onclick = () => void run([{label: `Revoke ${t.name}`, to: t.address, data: encodeFunctionData({abi: erc20, functionName: 'approve', args: [RAIN, 0n]})}])
+      b.onclick = () => void run([{
+        label: `Revoke ${t.name}`, to: t.address, expectedAllowance: 0n,
+        data: encodeFunctionData({abi: erc20, functionName: 'approve', args: [RAIN, 0n]}),
+      }], account).catch((err: Error) => say($('fund-note'), err.message, true))
       dd.append(b)
     }
     row.append(dt, dd)
@@ -439,37 +505,38 @@ $('link-form').addEventListener('submit', (e) => {
   }
   void run([{label: 'Link this wallet', to: RAIN, data: encodeFunctionData({abi: rainAbi, functionName: 'link', args: [BigInt(s)]})}]).then((ok) => {
     if (ok) say($('wallet-note'), 'Linked. The bot will message you in a moment.')
-  })
+  }).catch((err: Error) => say($('wallet-note'), err.message, true))
 })
 
 // Unlinking on the contract stops every rain to or from this wallet at once,
 // whatever it has approved.
 $('unlink').addEventListener('click', () => {
   void run([{label: 'Unlink this wallet', to: RAIN, data: encodeFunctionData({abi: rainAbi, functionName: 'unlink'})}]).then((ok) => {
-    if (ok) say($('wallet-note'), 'Unlinked. No rain can pay this wallet or spend from it until you link again.')
-  })
+    if (ok) say($('wallet-note'), 'Wallet unlinked. Token approvals remain in place until you revoke them.')
+  }).catch((err: Error) => say($('wallet-note'), err.message, true))
 })
 
 $('fund-form').addEventListener('submit', async (e) => {
   e.preventDefault()
   const note = $('fund-note')
+  const key = tokenKey()
+  const raw = amount.value
   try {
-    const t = await tokenFor(tokenKey())
-    const raw = amount.value.trim().replace(/,/g, '')
-    if (!/^\d*\.?\d+$/.test(raw)) throw new Error('Type an amount.')
-    const want = parseUnits(raw, t.decimals)
+    const t = await tokenFor(key)
+    const want = parseApprovalAmount(raw, t.decimals)
     const from = await connect()
     const calls: Call[] = []
     if (t.native && want > 0n) {
       const held = await reader.readContract({address: WZNN, abi: erc20, functionName: 'balanceOf', args: [from]})
-      if (want > held) calls.push({label: `Wrap ${fmt(want - held, 18)} ZNN`, to: WZNN, data: encodeFunctionData({abi: erc20, functionName: 'deposit'}), value: want - held})
+      if (want > held) calls.push({label: `Wrap ${formatApprovalAmount(want - held, 18)} ZNN`, to: WZNN, data: encodeFunctionData({abi: erc20, functionName: 'deposit'}), value: want - held})
     }
     calls.push({
-      label: want === 0n ? `Revoke ${t.name}` : `Approve ${fmt(want, t.decimals)} ${t.name}`,
+      label: want === 0n ? `Revoke ${t.name}` : `Approve ${formatApprovalAmount(want, t.decimals)} ${t.name}`,
       to: t.address,
+      expectedAllowance: want,
       data: encodeFunctionData({abi: erc20, functionName: 'approve', args: [RAIN, want]}),
     })
-    if (await run(calls)) say(note, want === 0n ? `Rain can spend none of your ${t.name}.` : `Rain may spend up to ${fmt(want, t.decimals)} ${t.name}. Now /rain in a group.`)
+    await run(calls, from)
   } catch (err: any) {
     say(note, err?.message ?? String(err), true)
   }

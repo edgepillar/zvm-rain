@@ -6,7 +6,8 @@
   "description": "Rain's page: link a wallet to the bot, and approve Rain for an amount of one token, each as a transaction the wallet signs.",
   "scripts": {
     "dev": "vite",
-    "build": "tsc && vite build"
+    "build": "tsc && vite build",
+    "test:approval": "node --experimental-strip-types --test test/approval.test.mjs"
   },
   "dependencies": {
     "@fontsource-variable/jetbrains-mono": "^5.2.5",
