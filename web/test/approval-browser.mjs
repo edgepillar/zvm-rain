@@ -201,5 +201,10 @@ try {
   server.closeAllConnections()
   browser.kill()
   await browserExit.catch(() => {})
-  rmSync(profile, {recursive: true, force: true})
+  try {
+    rmSync(profile, {recursive: true, force: true, maxRetries: 8, retryDelay: 100})
+  } catch (error) {
+    console.error('Chrome fixture profile cleanup failed:', error.message)
+    process.exitCode = 1
+  }
 }

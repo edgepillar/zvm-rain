@@ -67,6 +67,8 @@ jobs:
       - name: Build a separate site with the approval fixture deployment
         env:
           BASE_PATH: /
+          RAIN_TOKENS: ""
+          RAIN_BOT_USERNAME: ""
           VITE_DEPLOYMENT: approval-browser-fixture
           VITE_ZVM_NODE: http://127.0.0.1:47692
           VITE_GATEWAY: http://127.0.0.1:47692
