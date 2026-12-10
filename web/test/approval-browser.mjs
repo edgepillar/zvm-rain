@@ -172,10 +172,36 @@ const profile = mkdtempSync(resolve(process.env.RUNNER_TEMP ?? process.env.SPV_T
 const browser = spawn(chrome, [
   '--headless', '--no-sandbox', '--disable-background-networking', '--disable-component-update',
   '--disable-sync', '--no-first-run', '--remote-debugging-port=0', `--user-data-dir=${profile}`, `http://127.0.0.1:${port}/`,
-], {stdio: ['ignore', 'ignore', 'pipe']})
+], {detached: true, stdio: ['ignore', 'ignore', 'pipe']})
 let browserErrors = ''
 browser.stderr.on('data', chunk => {browserErrors = (browserErrors + chunk).slice(-4096)})
 const browserExit = once(browser, 'exit')
+
+async function closeBrowser() {
+  if (browser.exitCode !== null || browser.signalCode !== null) return
+  let socket
+  try {
+    // Close through Chrome so profile writers finish before directory removal.
+    const [port, path] = (await readFile(resolve(profile, 'DevToolsActivePort'), 'utf8')).trim().split('\n')
+    assert.match(port, /^[0-9]{1,5}$/)
+    assert.match(path, /^\/devtools\/browser\/[a-f0-9-]+$/i)
+    const limit = AbortSignal.timeout(5000)
+    socket = new WebSocket(`ws://127.0.0.1:${port}${path}`)
+    await once(socket, 'open', {signal: limit})
+    socket.send(JSON.stringify({id: 1, method: 'Browser.close'}))
+    limit.throwIfAborted()
+    await Promise.race([browserExit, once(limit, 'abort')])
+    limit.throwIfAborted()
+  } catch {
+    if (browser.exitCode === null && browser.signalCode === null) {
+      process.kill(-browser.pid, 'SIGKILL')
+      await browserExit
+    }
+  } finally {
+    socket?.close()
+  }
+}
+
 let timer
 try {
   const result = await Promise.race([
@@ -197,10 +223,9 @@ try {
 } finally {
   clearTimeout(timer)
   release()
+  await closeBrowser()
   server.close()
   server.closeAllConnections()
-  browser.kill()
-  await browserExit.catch(() => {})
   try {
     rmSync(profile, {recursive: true, force: true, maxRetries: 8, retryDelay: 100})
   } catch (error) {
