@@ -10,11 +10,14 @@ import {extname, resolve} from 'node:path'
 import {decodeFunctionData, encodeFunctionResult, parseAbi, toHex} from 'viem'
 
 const dist = process.argv[2]
+const manualNetwork = process.argv[3] === 'manual-network'
+assert.ok(process.argv[3] === undefined || manualNetwork, 'Unknown browser fixture mode.')
 assert.ok(dist && existsSync(resolve(dist, 'index.html')), 'Pass the site built with the approval fixture deployment.')
 const chrome = process.env.CHROME_BIN ?? ['/usr/bin/google-chrome', '/usr/bin/chromium'].find(existsSync)
 assert.ok(chrome, 'Set CHROME_BIN to an installed Chrome or Chromium executable.')
 const deployment = JSON.parse(readFileSync(new URL('./approval-browser-deployment.json', import.meta.url), 'utf8'))
-const clientSource = await readFile(new URL('./approval-browser-client.js', import.meta.url), 'utf8')
+const clientSource = `const manualNetwork = ${JSON.stringify(manualNetwork)};\n` +
+  await readFile(new URL('./approval-browser-client.js', import.meta.url), 'utf8')
 const html = (await readFile(resolve(dist, 'index.html'), 'utf8'))
   .replace('</head>', '<script src="/fixture.js"></script></head>')
 
@@ -211,11 +214,11 @@ try {
   ])
   assert.deepEqual(fixtureErrors, [])
   assert.equal(result.passed, true, result.error)
-  assert.deepEqual([...transactions.values()], [2n, 0n, 3n, 5n])
-  assert.deepEqual(observedReads.map(({block, mode}) => [block, mode]), [
+  assert.deepEqual([...transactions.values()], manualNetwork ? [] : [2n, 0n, 3n, 5n])
+  assert.deepEqual(observedReads.map(({block, mode}) => [block, mode]), manualNetwork ? [] : [
     [blockNumber, 'matched'], [blockNumber, 'matched'], [blockNumber, 'different'], [blockNumber, 'unavailable'],
   ])
-  assert.equal(result.checks.length, 10)
+  assert.equal(result.checks.length, manualNetwork ? 3 : 10)
   for (const check of result.checks) console.log('PASS ' + check)
 } catch (error) {
   console.error({fixtureErrors, chrome: browserErrors})

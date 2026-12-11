@@ -79,5 +79,8 @@ jobs:
           set -o noclobber
           cat test/approval-browser-deployment.json > ../deployments/approval-browser-fixture.json
           npm exec -- vite build --outDir "$RUNNER_TEMP/rain-approval-browser"
+          VITE_ZVM_WALLET_CHAIN_ID= VITE_ZVM_WALLET_RPC= npm exec -- vite build --outDir "$RUNNER_TEMP/rain-manual-wallet-browser"
       - name: Check approvals in Chrome against a simulated wallet and node
         run: npm run test:approval-browser -- "$RUNNER_TEMP/rain-approval-browser"
+      - name: Check manual wallet setup without registration settings
+        run: npm run test:approval-browser -- "$RUNNER_TEMP/rain-manual-wallet-browser" manual-network

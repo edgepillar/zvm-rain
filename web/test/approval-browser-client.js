@@ -106,6 +106,13 @@ async function check() {
 
   returnUnknownChain = true
   element('#connect').click()
+  if (manualNetwork) {
+    await waitFor(() => text('#wallet-note').includes('Add this network in your wallet'), 'Manual wallet setup was not requested')
+    assert(registrations.length === 0 && walletChain === '0x1', 'Unconfigured registration modified the wallet')
+    assert(text('#chain-state') === 'not connected' && (await state()).writes.length === 0, 'Unconfigured wallet reached an active session')
+    checks.push('An unknown chain without registration settings requires manual wallet setup')
+    return
+  }
   await waitFor(() => text('#chain-state') === 'target chain 31337' && displayed(1) && !element('#unlink-box').hidden,
     'Linked wallet and initial allowance did not load')
   assert(registrations.length === 1 && registrations[0].chainId === '0x7a69' &&
