@@ -40,6 +40,8 @@ services:
       args:
         VITE_ZVM_NODE: ${VITE_ZVM_NODE:-}
         VITE_GATEWAY: ${VITE_GATEWAY:-}
+        VITE_ZVM_WALLET_CHAIN_ID: ${VITE_ZVM_WALLET_CHAIN_ID:-}
+        VITE_ZVM_WALLET_RPC: ${VITE_ZVM_WALLET_RPC:-}
         RAIN_TOKENS: ${RAIN_TOKENS:-}
         RAIN_BOT_USERNAME: ${RAIN_BOT_USERNAME:-}
     image: zvm-rain-web:latest

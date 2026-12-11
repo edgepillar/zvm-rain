@@ -56,6 +56,8 @@ jobs:
         env:
           VITE_ZVM_NODE: ${{ vars.ZVM_NODE }}
           VITE_GATEWAY: ${{ vars.ZVM_GATEWAY }}
+          VITE_ZVM_WALLET_CHAIN_ID: ${{ vars.ZVM_WALLET_CHAIN_ID }}
+          VITE_ZVM_WALLET_RPC: ${{ vars.ZVM_WALLET_RPC }}
         run: BASE_PATH="/${GITHUB_REPOSITORY#*/}/" npm run build
 
       - uses: actions/upload-pages-artifact@v3

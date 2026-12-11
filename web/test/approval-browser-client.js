@@ -4,6 +4,14 @@ const bravo = '0x0000000000000000000000000000000000002002'
 const listeners = new Map()
 let account = alice
 let rpcID = 0
+let accountsReads = 0
+let accountPrompts = 0
+let chainReads = 0
+let switchRequests = 0
+let walletChain = '0x1'
+let walletRegistered = false
+let returnUnknownChain = false
+const registrations = []
 
 async function post(path, body = {}) {
   const response = await fetch(path, {
@@ -16,9 +24,32 @@ async function post(path, body = {}) {
 window.ethereum = {
   on(event, listener) {listeners.set(event, listener)},
   async request({method, params}) {
-    if (method === 'eth_accounts' || method === 'eth_requestAccounts') return [account]
+    if (method === 'eth_accounts') {
+      accountsReads++
+      return [account]
+    }
+    if (method === 'eth_requestAccounts') {
+      accountPrompts++
+      return [account]
+    }
+    if (method === 'eth_chainId') {
+      chainReads++
+      return walletChain
+    }
     if (method === 'wallet_switchEthereumChain') {
+      switchRequests++
       if (params[0].chainId !== '0x7a69') throw new Error('Unexpected fixture chain')
+      if (!walletRegistered) {
+        const failure = Object.assign(new Error('Fixture switch unavailable'), {code: -32603})
+        if (returnUnknownChain) failure.data = {originalError: {code: 4902}}
+        throw failure
+      }
+      walletChain = params[0].chainId
+      return null
+    }
+    if (method === 'wallet_addEthereumChain') {
+      registrations.push(params[0])
+      walletRegistered = true
       return null
     }
     if (method === 'eth_sendTransaction') return post('/wallet', params)
@@ -63,8 +94,25 @@ const units = (lastDigit) => `0.00000000000000000${lastDigit} ZNN`
 const displayed = (lastDigit) => !element('#token-rows').hidden && text('#approved') === units(lastDigit)
 
 async function check() {
+  await waitFor(() => accountsReads > 0 && chainReads > 0, 'Passive wallet restoration did not run')
+  assert(text('#chain-state') === 'not connected', 'A wallet on another chain was shown as connected')
+  assert(accountPrompts === 0 && switchRequests === 0 && registrations.length === 0, 'Page load prompted the wallet')
+  checks.push('Page load observes a wallet on another chain without requesting a change')
+
+  element('#connect').click()
+  await waitFor(() => text('#wallet-note').includes('Fixture switch unavailable'), 'Generic switch failure was not shown')
+  assert(registrations.length === 0, 'A generic wallet failure triggered registration')
+  checks.push('A generic provider failure leaves wallet network settings alone')
+
+  returnUnknownChain = true
+  element('#connect').click()
   await waitFor(() => text('#chain-state') === 'target chain 31337' && displayed(1) && !element('#unlink-box').hidden,
     'Linked wallet and initial allowance did not load')
+  assert(registrations.length === 1 && registrations[0].chainId === '0x7a69' &&
+    registrations[0].rpcUrls?.join() === 'https://wallet-rpc.example/rpc',
+    'Wallet registration did not use the independently configured fixture network')
+  assert(walletChain === '0x7a69' && switchRequests === 3, 'Wallet registration did not verify the selected network')
+  checks.push('An unknown chain uses the configured wallet RPC and an explicit switch after registration')
   assert(text('#fund-card').includes('the Rain operator can request payouts'), 'Missing explanation of operator authority')
   checks.push('Linked wallet displays the operator description and exact allowance')
 

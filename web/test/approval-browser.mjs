@@ -215,7 +215,7 @@ try {
   assert.deepEqual(observedReads.map(({block, mode}) => [block, mode]), [
     [blockNumber, 'matched'], [blockNumber, 'matched'], [blockNumber, 'different'], [blockNumber, 'unavailable'],
   ])
-  assert.equal(result.checks.length, 7)
+  assert.equal(result.checks.length, 10)
   for (const check of result.checks) console.log('PASS ' + check)
 } catch (error) {
   console.error({fixtureErrors, chrome: browserErrors})

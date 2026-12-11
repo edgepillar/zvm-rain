@@ -158,12 +158,19 @@ services:
   (`ZVM_RPC`; no node is built in) and publishes no port.
 - `web`: the page, built and served by Caddy on `127.0.0.1:47611`. The devnet's
   gateway forwards `/rain/*` to it and holds nothing else of Rain's. The image
-  gets only what the page needs: `VITE_ZVM_NODE`, `VITE_GATEWAY`, `RAIN_TOKENS`
-  and `RAIN_BOT_USERNAME`. Every setting is in
+  gets `VITE_ZVM_NODE`, `VITE_GATEWAY`, `RAIN_TOKENS`, `RAIN_BOT_USERNAME`
+  and the optional wallet network settings below. Every setting is in
 `.env` (copy `.env.example`): the Telegram token, an optional group
 allow-list (empty means any group), the RPC, the tokens known by name, the
 window and the recipient cap. `secrets/rain.json` is the operator key.
 `.env` and `secrets/` are kept out of git and out of the image.
+
+To offer wallet network registration, set `VITE_ZVM_WALLET_CHAIN_ID` to the
+deployment chain ID and `VITE_ZVM_WALLET_RPC` to an independently reviewed
+public HTTPS RPC URL. For Pages builds, use the corresponding
+`ZVM_WALLET_CHAIN_ID` and `ZVM_WALLET_RPC` repository variables. Without the
+pair, add the network manually in the wallet. Rain reuses existing wallet
+access only when the wallet is already on the deployment chain.
 
 ```sh
 docker compose up -d --build     # after any change to .env or the code

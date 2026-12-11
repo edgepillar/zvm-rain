@@ -43,8 +43,7 @@ const CHAIN_ID = record.chainId
 const RPC = `${import.meta.env.VITE_ZVM_NODE.replace(/\/+$/, '')}/rpc`
 const EXPLORER = `${import.meta.env.VITE_GATEWAY.replace(/\/+$/, '')}/explorer`
 
-// Reads go through that node; the wallet sends through its own copy of the
-// same endpoint.
+// Reads use the application node. The wallet uses its own network settings.
 const zvm = defineChain({
   id: CHAIN_ID,
   name: 'ZVM testnet',
@@ -123,23 +122,52 @@ function pickProvider(): any {
 }
 
 async function onChain(p: any) {
+  if (!Number.isSafeInteger(CHAIN_ID) || CHAIN_ID <= 0) throw new Error('Invalid wallet chain ID')
   const hexId = '0x' + CHAIN_ID.toString(16)
+  const switchChain = () => p.request({method: 'wallet_switchEthereumChain', params: [{chainId: hexId}]})
+  let registered = false
   try {
-    await p.request({method: 'wallet_switchEthereumChain', params: [{chainId: hexId}]})
-  } catch (err: any) {
-    const code = err?.code ?? err?.data?.originalError?.code
-    if (code !== 4902 && code !== -32603) throw err
+    await switchChain()
+  } catch (err) {
+    const failure = err as {code?: number; data?: {originalError?: {code?: number}}} | null
+    const code = failure?.code
+    const unknownChain = code === 4902 ||
+      ((code === undefined || code === -32603) && failure?.data?.originalError?.code === 4902)
+    if (!unknownChain) throw err
+    const rpc = import.meta.env.VITE_ZVM_WALLET_RPC?.trim()
+    if (!rpc || Number(import.meta.env.VITE_ZVM_WALLET_CHAIN_ID) !== CHAIN_ID) {
+      throw new Error('Add this network in your wallet using independently verified settings.')
+    }
+    let url: URL
+    try {
+      url = new URL(rpc)
+    } catch {
+      throw new Error('The configured wallet RPC must be an absolute HTTPS URL.')
+    }
+    if (url.protocol !== 'https:' || url.username || url.password || url.hash) {
+      throw new Error('The configured wallet RPC must use HTTPS without credentials or fragments.')
+    }
     await p.request({
       method: 'wallet_addEthereumChain',
       params: [{
         chainId: hexId,
         chainName: 'ZVM testnet (Zenon based rollup)',
         nativeCurrency: {name: 'Zenon', symbol: 'ZNN', decimals: 18},
-        rpcUrls: [RPC],
-        blockExplorerUrls: [EXPLORER],
+        rpcUrls: [url.href],
       }],
     })
+    registered = true
   }
+  if (isTargetChain(await p.request({method: 'eth_chainId'}))) return
+  if (registered) {
+    await switchChain()
+    if (isTargetChain(await p.request({method: 'eth_chainId'}))) return
+  }
+  throw new Error('The wallet did not switch to the requested network.')
+}
+
+function isTargetChain(value: unknown): boolean {
+  return typeof value === 'string' && /^0x[\da-f]+$/i.test(value) && Number(value) === CHAIN_ID
 }
 
 // Disconnecting is remembered, so a reload does not quietly reconnect a
@@ -178,6 +206,10 @@ async function connect(): Promise<Address> {
   if (request !== connection) throw new Error('The wallet connection changed.')
   await onChain(selected)
   if (request !== connection) throw new Error('The wallet connection changed.')
+  return setConnectedWallet(selected, address)
+}
+
+async function setConnectedWallet(selected: any, address: Address): Promise<Address> {
   provider = selected
   me = address
   remember(false)
@@ -312,6 +344,7 @@ function say(el: HTMLElement, text: string, bad = false) {
 
 $('connect').addEventListener('click', () => {
   if (me) return
+  say($('wallet-note'), '')
   connect().catch((e) => say($('wallet-note'), e.message, true))
 })
 for (const id of ['disconnect', 'disconnect-card']) {
@@ -587,11 +620,15 @@ for (const [label, a] of addrs) {
   $('addr').append(row)
 }
 
-// A wallet that already trusts this page connects without a prompt, unless
-// it was disconnected here.
-if (!chosenOff()) {
-  pickProvider()
-    ?.request({method: 'eth_accounts'})
-    .then((a: string[]) => (a?.length ? connect() : null))
-    .catch(() => {})
+// Restore an already authorized account on the selected chain without prompts.
+async function restoreWallet() {
+  const selected = pickProvider()
+  if (!selected || chosenOff()) return
+  const request = ++connection
+  const accounts: string[] = await selected.request({method: 'eth_accounts'})
+  if (request !== connection || !accounts?.length) return
+  const chain = await selected.request({method: 'eth_chainId'})
+  if (request !== connection || !isTargetChain(chain)) return
+  await setConnectedWallet(selected, getAddress(accounts[0]))
 }
+void restoreWallet().catch(() => {})

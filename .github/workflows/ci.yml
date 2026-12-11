@@ -72,6 +72,8 @@ jobs:
           VITE_DEPLOYMENT: approval-browser-fixture
           VITE_ZVM_NODE: http://127.0.0.1:47692
           VITE_GATEWAY: http://127.0.0.1:47692
+          VITE_ZVM_WALLET_CHAIN_ID: '31337'
+          VITE_ZVM_WALLET_RPC: https://wallet-rpc.example/rpc
         run: |
           mkdir -p ../deployments
           set -o noclobber
